@@ -21,7 +21,8 @@ class JobDialog(QDialog):
         self.operation = QComboBox()
         for label, value in [("Inventory / 影像盘点", "inventory"),
                              ("Grid alignment / 格网对齐", "align"),
-                             ("Monthly composite / 月度合成", "monthly")]:
+                             ("Monthly composite / 月度合成", "monthly"),
+                             ("Coverage audit / 时序覆盖诊断", "coverage")]:
             self.operation.addItem(label, value)
         form.addRow("Operation / 操作", self.operation)
         self.folder = QLineEdit()
@@ -32,6 +33,7 @@ class JobDialog(QDialog):
         current = QPushButton("Use active raster")
         current.clicked.connect(lambda: self.use_layer(iface))
         ref_row.layout().addWidget(current)
+        self.ref_row = ref_row
         form.addRow("Reference / 参考影像", ref_row)
         form.addRow("Output folder / 输出目录", self.path_row(self.output, False))
         self.resampling = QComboBox()
@@ -47,7 +49,12 @@ class JobDialog(QDialog):
         form.addRow("Memory budget (MiB)", self.memory)
         self.band = QSpinBox()
         self.band.setRange(1, 65535)
-        form.addRow("Composite band / 合成波段", self.band)
+        form.addRow("Source band / 源波段", self.band)
+        self.minimum = QSpinBox()
+        self.minimum.setRange(1, 65535)
+        self.minimum.setValue(2)
+        self.minimum.setToolTip("Minimum valid observations per pixel and month. Input is the monthly-composite folder.")
+        form.addRow("Minimum observations / 每月最少有效观测", self.minimum)
         self.recursive = QCheckBox("Include subfolders / 包含子目录")
         self.recursive.setChecked(True)
         form.addRow(self.recursive)
@@ -91,30 +98,35 @@ class JobDialog(QDialog):
 
     def sync(self):
         op = self.operation.currentData()
-        self.resampling.setEnabled(op != "inventory")
-        self.memory.setEnabled(op != "inventory")
-        self.band.setEnabled(op == "monthly")
+        self.ref_row.setEnabled(op != "coverage")
+        self.resampling.setEnabled(op in ("align", "monthly"))
+        self.memory.setEnabled(op in ("align", "monthly"))
+        self.workers.setEnabled(op != "coverage")
+        self.band.setEnabled(op in ("monthly", "coverage"))
+        self.minimum.setEnabled(op == "coverage")
         self.load.setEnabled(op != "inventory")
 
     def validate(self):
         try:
-            if not all(e.text().strip() for e in (self.folder, self.reference, self.output)):
-                raise ValueError("Select input, reference and output.")
-            folder, reference, output = (Path(e.text().strip()).resolve()
-                                        for e in (self.folder, self.reference, self.output))
-            if not folder.is_dir() or not reference.is_file():
-                raise ValueError("Input folder and reference file must exist.")
-            if reference.suffix.lower() not in (".tif", ".tiff"):
+            op = self.operation.currentData()
+            needs_ref = op != "coverage"
+            if not all(e.text().strip() for e in (self.folder, self.output)) or (needs_ref and not self.reference.text().strip()):
+                raise ValueError("Select the input and output folders, and a reference where required.")
+            folder, output = (Path(e.text().strip()).resolve() for e in (self.folder, self.output))
+            reference = Path(self.reference.text().strip()).resolve() if needs_ref else None
+            if not folder.is_dir():
+                raise ValueError("Input folder must exist.")
+            if reference is not None and (not reference.is_file() or reference.suffix.lower() not in (".tif", ".tiff")):
                 raise ValueError("Reference must be a local GeoTIFF.")
             if output == folder or folder.is_relative_to(output):
                 raise ValueError("Output must not be the input folder or its ancestor.")
-            if reference.is_relative_to(output):
+            if reference is not None and reference.is_relative_to(output):
                 raise ValueError("Reference must not be inside the output folder.")
             if output.exists() and not output.is_dir():
                 raise ValueError("Output must be a directory.")
             self.config = dict(operation=self.operation.currentData(), folder=folder,
                                reference=reference, output=output, workers=self.workers.value(),
-                               memory_mib=self.memory.value(), band=self.band.value(),
+                               memory_mib=self.memory.value(), band=self.band.value(), minimum=self.minimum.value(),
                                resampling=self.resampling.currentText(),
                                recursive=self.recursive.isChecked(),
                                load=self.load.isChecked())
@@ -149,6 +161,14 @@ class ProcessingTask(QgsTask):
                 try:
                     self.report = inventory(c["folder"], c["reference"], output / "inventory.csv",
                                             exclude=output, **common)
+                except Cancelled:
+                    return False
+            elif c["operation"] == "coverage":
+                from .engine.coverage import audit_coverage
+                try:
+                    self.report = audit_coverage(c["folder"], output, band=c["band"],
+                                                 minimum=c["minimum"], recursive=c["recursive"],
+                                                 stopped=self.isCanceled, progress=progress)
                 except Cancelled:
                     return False
             else:
@@ -263,6 +283,8 @@ class TerraFramesPlugin:
         if unit == "months":
             text += f" ({unit})"
         text += f", {omitted} omitted, {loaded} loaded."
+        if operation == "coverage":
+            text += f" {len(report.get('missing_months', []))} calendar month(s) without a composite."
         if not_loaded:
             text += f" {not_loaded} outputs could not be loaded."
         level = Qgis.Critical if all_failed else Qgis.Warning if failed or omitted or not_loaded else Qgis.Success
