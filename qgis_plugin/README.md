@@ -62,3 +62,27 @@ consecutive unsupported streak. Zero is meaningful. `monthly-coverage.csv`
 distinguishes a missing monthly file from an existing file with incomplete
 coverage. Percentages use the entire output grid, not an AOI mask. Counts
 measure support in the input observations, not independence or cloud quality.
+
+## Analysis suite (0.3.0 development)
+
+The operation selector now includes these ten distinct tools, in addition to
+inventory, alignment, monthly compositing and the existing coverage audit.
+
+| Tool | Input | Output and interpretation |
+| --- | --- | --- |
+| Reference-grid audit | Source TIFFs and a local reference | CSV: describes compatibility and whether alignment can use the same grid, an exact copy, or must warp. |
+| Exact duplicates | Source TIFFs | CSV: finds byte-identical files, not images that only look alike. Does not delete files. |
+| Band metadata audit | Source TIFFs and source band | CSV: surfaces data type, units, scale and offset differences before analysis. |
+| Acquisition calendar | Source TIFFs | CSV: records parsed dates, repeated dates and missing months; repeated dates do not prove duplicate acquisitions. |
+| Linear trend | Monthly TerraFrames mean/count products | Annualized least-squares slope in source units/year and usable month count. Fits real calendar spacing, not sequence order; requires at least 3 valid months per pixel. |
+| Inter-month variability | Monthly products | Sample standard deviation and usable month count; needs 2 valid months, with equal weights across months. |
+| Extreme month timing | Monthly products | Minimum, maximum and their dates (YYYYMM); ties keep the earliest month. |
+| Absolute change | Two named months | Target minus baseline, only where both months satisfy the observation threshold. |
+| Percent change | Two named months | 100 × (target − baseline) / abs(baseline). Tiny or zero baseline values are excluded; use absolute change for variables with no meaningful ratio scale. |
+| Same-month year on year | Target year (or latest year) and monthly products | Same calendar month across two years, with difference TIFFs for available pairs and a 12-month CSV. |
+
+Run the temporal tools on the **monthly output folder**, not the raw scenes.
+Choose the source band and minimum observations; the tools do not gap-fill or
+treat missing observations as zero. Monthly products must be on matching grids.
+The advanced CSV-only audits do not load a raster layer. Windows and macOS
+remain unverified. The development package is not the 0.1.1 submission.

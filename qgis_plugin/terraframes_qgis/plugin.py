@@ -1,4 +1,5 @@
 """QGIS UI for the existing TerraFrames processing engine."""
+from datetime import date
 from pathlib import Path
 import traceback
 
@@ -10,6 +11,25 @@ from qgis.PyQt.QtWidgets import (
 from qgis.core import QgsApplication, QgsMessageLog, QgsRasterLayer, QgsProject, QgsTask, Qgis
 
 
+TEMPORAL_TOOLS = {
+    "trend": "Linear trend / 年化线性趋势",
+    "variability": "Inter-month variability / 月际波动",
+    "extremes": "Extreme month timing / 极值月份",
+    "absolute_change": "Absolute change / 两期绝对差值",
+    "percent_change": "Percent change / 两期相对变化",
+    "yearly_compare": "Same-month year on year / 同月同比",
+}
+INPUT_TOOLS = {
+    "grid_audit": "Reference-grid audit / 参考格网体检",
+    "duplicate_audit": "Exact duplicates / 重复文件核查",
+    "metadata_audit": "Band metadata audit / 波段元数据核查",
+    "calendar_audit": "Acquisition calendar / 影像日期日历",
+}
+PAIR_TOOLS = {"absolute_change", "percent_change"}
+LEGACY_TOOLS = {"inventory", "align", "monthly"}
+DYNAMIC_TOOLS = TEMPORAL_TOOLS.keys() | INPUT_TOOLS.keys()
+
+
 class JobDialog(QDialog):
     def __init__(self, iface):
         super().__init__(iface.mainWindow())
@@ -17,12 +37,15 @@ class JobDialog(QDialog):
         self.resize(640, 300)
         layout = QVBoxLayout(self)
         form = QFormLayout()
+        self.form = form
         layout.addLayout(form)
         self.operation = QComboBox()
         for label, value in [("Inventory / 影像盘点", "inventory"),
                              ("Grid alignment / 格网对齐", "align"),
                              ("Monthly composite / 月度合成", "monthly"),
                              ("Coverage audit / 时序覆盖诊断", "coverage")]:
+            self.operation.addItem(label, value)
+        for value, label in {**INPUT_TOOLS, **TEMPORAL_TOOLS}.items():
             self.operation.addItem(label, value)
         form.addRow("Operation / 操作", self.operation)
         self.folder = QLineEdit()
@@ -55,6 +78,16 @@ class JobDialog(QDialog):
         self.minimum.setValue(2)
         self.minimum.setToolTip("Minimum valid observations per pixel and month. Input is the monthly-composite folder.")
         form.addRow("Minimum observations / 每月最少有效观测", self.minimum)
+        self.month_a = QLineEdit()
+        self.month_b = QLineEdit()
+        self.month_a.setPlaceholderText("YYYY-MM")
+        self.month_b.setPlaceholderText("YYYY-MM")
+        form.addRow("Baseline month / 基期", self.month_a)
+        form.addRow("Target month / 目标期", self.month_b)
+        self.year = QSpinBox()
+        self.year.setRange(0, 9999)
+        self.year.setSpecialValueText("Latest available year / 最新可用年")
+        form.addRow("Target year / 目标年", self.year)
         self.recursive = QCheckBox("Include subfolders / 包含子目录")
         self.recursive.setChecked(True)
         form.addRow(self.recursive)
@@ -98,18 +131,25 @@ class JobDialog(QDialog):
 
     def sync(self):
         op = self.operation.currentData()
-        self.ref_row.setEnabled(op != "coverage")
+        self.ref_row.setEnabled(op in LEGACY_TOOLS or op == "grid_audit")
         self.resampling.setEnabled(op in ("align", "monthly"))
         self.memory.setEnabled(op in ("align", "monthly"))
-        self.workers.setEnabled(op != "coverage")
-        self.band.setEnabled(op in ("monthly", "coverage"))
-        self.minimum.setEnabled(op == "coverage")
-        self.load.setEnabled(op != "inventory")
+        self.workers.setEnabled(op in LEGACY_TOOLS)
+        self.band.setEnabled(op in ("monthly", "coverage", "metadata_audit") or op in TEMPORAL_TOOLS)
+        self.minimum.setEnabled(op == "coverage" or op in TEMPORAL_TOOLS)
+        self.load.setEnabled(op not in INPUT_TOOLS and op != "inventory")
+        for widget, enabled in ((self.month_a, op in PAIR_TOOLS),
+                                (self.month_b, op in PAIR_TOOLS),
+                                (self.year, op == "yearly_compare")):
+            label = self.form.labelForField(widget)
+            widget.setVisible(enabled)
+            if label is not None:
+                label.setVisible(enabled)
 
     def validate(self):
         try:
             op = self.operation.currentData()
-            needs_ref = op != "coverage"
+            needs_ref = op in LEGACY_TOOLS or op == "grid_audit"
             if not all(e.text().strip() for e in (self.folder, self.output)) or (needs_ref and not self.reference.text().strip()):
                 raise ValueError("Select the input and output folders, and a reference where required.")
             folder, output = (Path(e.text().strip()).resolve() for e in (self.folder, self.output))
@@ -124,12 +164,23 @@ class JobDialog(QDialog):
                 raise ValueError("Reference must not be inside the output folder.")
             if output.exists() and not output.is_dir():
                 raise ValueError("Output must be a directory.")
+            month_a, month_b = self.month_a.text().strip(), self.month_b.text().strip()
+            if op in PAIR_TOOLS:
+                try:
+                    dates = [date.fromisoformat(value + "-01") for value in (month_a, month_b)]
+                    if not all(len(value) == 7 for value in (month_a, month_b)) or dates[0] >= dates[1]:
+                        raise ValueError()
+                except ValueError:
+                    raise ValueError("Select two months as YYYY-MM, with baseline before target.") from None
+            if op == "yearly_compare" and self.year.value() == 1:
+                raise ValueError("The target year must be at least 2, or select latest.")
             self.config = dict(operation=self.operation.currentData(), folder=folder,
                                reference=reference, output=output, workers=self.workers.value(),
                                memory_mib=self.memory.value(), band=self.band.value(), minimum=self.minimum.value(),
                                resampling=self.resampling.currentText(),
                                recursive=self.recursive.isChecked(),
-                               load=self.load.isChecked())
+                               load=self.load.isEnabled() and self.load.isChecked(),
+                               month_a=month_a, month_b=month_b, year=self.year.value())
             if self.config["operation"] == "inventory" and (output / "inventory.csv").exists():
                 raise ValueError("inventory.csv already exists. Select a new output folder.")
         except (OSError, ValueError) as exc:
@@ -144,6 +195,7 @@ class ProcessingTask(QgsTask):
         self.config, self.callback = config, callback
         self.report = None
         self.error = ""
+        self.user_error = ""
 
     def run(self):
         try:
@@ -171,6 +223,15 @@ class ProcessingTask(QgsTask):
                                                  stopped=self.isCanceled, progress=progress)
                 except Cancelled:
                     return False
+            elif c["operation"] in DYNAMIC_TOOLS:
+                try:
+                    self.report = self.run_diagnostic(c, progress)
+                except Cancelled:
+                    return False
+                except (OSError, ValueError) as exc:
+                    self.user_error = str(exc)
+                    self.error = traceback.format_exc()
+                    return False
             else:
                 common.update(memory_mib=c["memory_mib"], resampling=c["resampling"])
                 function = execute_batch if c["operation"] == "align" else monthly
@@ -181,6 +242,25 @@ class ProcessingTask(QgsTask):
         except Exception:
             self.error = traceback.format_exc()
             return False
+
+    def run_diagnostic(self, config, progress):
+        name = config["operation"]
+        kwargs = dict(band=config["band"], minimum=config["minimum"], recursive=config["recursive"],
+                      stopped=self.isCanceled, progress=progress)
+        if name in INPUT_TOOLS:
+            from .engine.input_diagnostics import calendar_audit, duplicate_audit, grid_audit, metadata_audit
+            operation = dict(calendar_audit=calendar_audit, duplicate_audit=duplicate_audit,
+                             grid_audit=grid_audit, metadata_audit=metadata_audit)[name]
+            kwargs["reference"] = config["reference"]
+        elif name in PAIR_TOOLS or name == "yearly_compare":
+            from .engine.month_comparison import absolute_change, percent_change, yearly_compare
+            operation = dict(absolute_change=absolute_change, percent_change=percent_change,
+                             yearly_compare=yearly_compare)[name]
+            kwargs.update(month_a=config["month_a"], month_b=config["month_b"], year=config["year"])
+        else:
+            from .engine.temporal_diagnostics import extremes, trend, variability
+            operation = dict(extremes=extremes, trend=trend, variability=variability)[name]
+        return operation(config["folder"], config["output"], **kwargs)
 
     def finished(self, success):
         if self.callback is not None:
@@ -241,7 +321,8 @@ class TerraFramesPlugin:
         output = task.config["output"]
         if task.error:
             QgsMessageLog.logMessage(task.error, "TerraFrames", Qgis.Critical)
-            bar.pushMessage("TerraFrames", "Task failed. See Log Messages for details.", level=Qgis.Critical)
+            bar.pushMessage("TerraFrames", getattr(task, "user_error", "") or
+                            "Task failed. See Log Messages for details.", level=Qgis.Critical)
             return
         if not success:
             if task.isCanceled() or report.get("cancelled", False):
@@ -269,6 +350,8 @@ class TerraFramesPlugin:
             for row in jobs:
                 if row.get("state") in ("completed", "reused") and row.get("output"):
                     path = Path(row["output"])
+                    if path.suffix.lower() not in (".tif", ".tiff"):
+                        continue
                     existing = any(layer.source() == str(path) for layer in QgsProject.instance().mapLayers().values())
                     if existing:
                         continue
