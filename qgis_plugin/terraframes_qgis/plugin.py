@@ -135,7 +135,7 @@ class ProcessingTask(QgsTask):
 
     def run(self):
         try:
-            from .engine.inventory import inventory
+            from .engine.inventory import Cancelled, inventory
             from .engine.batch_processing import execute_batch
             from .engine.temporal import monthly
             c = self.config
@@ -146,8 +146,11 @@ class ProcessingTask(QgsTask):
             common = dict(workers=c["workers"], recursive=c["recursive"],
                           stopped=self.isCanceled, progress=progress)
             if c["operation"] == "inventory":
-                self.report = inventory(c["folder"], c["reference"], output / "inventory.csv",
-                                        exclude=output, **common)
+                try:
+                    self.report = inventory(c["folder"], c["reference"], output / "inventory.csv",
+                                            exclude=output, **common)
+                except Cancelled:
+                    return False
             else:
                 common.update(memory_mib=c["memory_mib"], resampling=c["resampling"])
                 function = execute_batch if c["operation"] == "align" else monthly
@@ -201,25 +204,48 @@ class TerraFramesPlugin:
                 "Do not replace the QGIS GDAL/NumPy environment.\n" + str(exc))
             return
         dialog = JobDialog(self.iface)
-        if dialog.exec_() != QDialog.Accepted:
-            return
-        self.task = ProcessingTask(dialog.config, self.done)
+        try:
+            if dialog.exec_() != QDialog.Accepted:
+                return
+            config = dialog.config
+        finally:
+            dialog.deleteLater()
+        self.task = ProcessingTask(config, self.done)
         QgsApplication.taskManager().addTask(self.task)
 
     def done(self, task, success):
         self.task = None
         bar = self.iface.messageBar()
-        if task.error:
-            QgsMessageLog.logMessage(task.error, "TerraFrames", Qgis.Critical)
-        if not success:
-            bar.pushMessage("TerraFrames", "Task cancelled or failed. See Log Messages and output reports.", level=Qgis.Warning)
-            return
         report = task.report or {}
         jobs = report.get("jobs", [])
-        failed = sum(row.get("state") == "failed" for row in jobs)
+        output = task.config["output"]
+        if task.error:
+            QgsMessageLog.logMessage(task.error, "TerraFrames", Qgis.Critical)
+            bar.pushMessage("TerraFrames", "Task failed. See Log Messages for details.", level=Qgis.Critical)
+            return
+        if not success:
+            if task.isCanceled() or report.get("cancelled", False):
+                committed = sum(row.get("state") == "completed" for row in jobs)
+                detail = f" {committed} new outputs written. Reports: {output}" if report else ""
+                bar.pushMessage("TerraFrames", f"Task cancelled.{detail}", level=Qgis.Warning)
+            else:
+                bar.pushMessage("TerraFrames", "Task failed. See Log Messages for details.", level=Qgis.Critical)
+            return
+
+        operation = task.config["operation"]
+        files = report.get("files", 0)
+        if operation == "inventory":
+            failed = report.get("counts", {}).get("读取失败", 0)
+            all_failed = bool(files) and failed == files
+            unit = "inputs"
+        else:
+            failed = sum(row.get("state") == "failed" for row in jobs)
+            all_failed = bool(jobs) and failed == len(jobs)
+            unit = "months" if operation == "monthly" else "inputs"
         omitted = len(report.get("omitted", []))
         loaded = 0
-        if task.config["load"] and task.config["operation"] != "inventory":
+        not_loaded = 0
+        if task.config["load"] and operation != "inventory":
             for row in jobs:
                 if row.get("state") in ("completed", "reused") and row.get("output"):
                     path = Path(row["output"])
@@ -230,5 +256,14 @@ class TerraFramesPlugin:
                     if layer.isValid():
                         QgsProject.instance().addMapLayer(layer)
                         loaded += 1
-        bar.pushMessage("TerraFrames", f"Finished: {report.get('files', 0)} inputs, {failed} failed, {omitted} omitted, {loaded} loaded. Reports: {task.config['output']}",
-                        level=Qgis.Warning if failed or omitted else Qgis.Success, duration=12)
+                    else:
+                        not_loaded += 1
+        status = "No successful jobs" if all_failed else "Finished with issues" if failed or omitted or not_loaded else "Finished"
+        text = f"{status}: {files} inputs, {failed} failed"
+        if unit == "months":
+            text += f" ({unit})"
+        text += f", {omitted} omitted, {loaded} loaded."
+        if not_loaded:
+            text += f" {not_loaded} outputs could not be loaded."
+        level = Qgis.Critical if all_failed else Qgis.Warning if failed or omitted or not_loaded else Qgis.Success
+        bar.pushMessage("TerraFrames", f"{text} Reports: {output}", level=level, duration=12)

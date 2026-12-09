@@ -1,13 +1,47 @@
-# QGIS integration preview
+# TerraFrames for QGIS 3.44 LTR
 
-Run `python qgis_plugin/build_zip.py` from the repository root. The builder checks Python syntax and verifies that the packaged engine matches the upstream source except for relative imports. The resulting `qgis_plugin/terraframes_qgis-preview.zip` can be tested locally.
+TerraFrames inventories GeoTIFF collections, aligns them to a reference grid,
+and produces monthly means and per-pixel valid-observation counts. It uses the
+same engine as the standalone TerraFrames CLI. The plugin is experimental.
 
-Test checklist before public submission:
-- Confirm the owner's GPL-compatible licensing choice and contact address; include LICENSE and update metadata.
-- Test plugin loading/unloading on QGIS 3.44 and check compatible NumPy/Rasterio/Pillow against its GDAL stack.
-- Run the upstream regression tests and compare inventory, grid alignment, resume receipts and monthly outputs from the plugin against the original CLI with synthetic and real datasets.
-- Test cancellation, partial failures, existing outputs, Unicode paths and layer loading.
-- Add Qt6/QGIS 4 support only after actual tests. Provide English documentation and check official requirements.
-- Merge reviewed changes before publication so official source and ZIP match.
+## Test the preview
 
-No changes to the existing desktop application or its release are included in this preview.
+1. From the repository root, run `python qgis_plugin/build_zip.py`.
+2. In QGIS, select **Plugins → Manage and Install Plugins → Install from ZIP**
+   and choose `qgis_plugin/terraframes_qgis-preview.zip`.
+3. Open **Plugins → TerraFrames**. Choose the operation, an input directory,
+   a local reference GeoTIFF and a separate output directory. For alignment or
+   monthly composites, optionally enable **Load completed rasters into QGIS**.
+
+NumPy, Rasterio and Pillow must be importable **in QGIS's Python**, not just in
+a separate terminal Python. Use Rasterio built for the matching GDAL/NumPy stack
+from the same package channel where possible. Do not overwrite QGIS's bundled
+GDAL or NumPy to install the plugin. Linux has been tested with QGIS 3.44.16,
+GDAL 3.10.3, Rasterio 1.4.3, NumPy 2.2.4 and Pillow 11.1.0. Windows OSGeo4W and
+macOS dependency setup have not yet been verified.
+
+## Outputs and recovery
+
+- Inventory writes `inventory.csv` and reports files it could not read.
+- Alignment writes TIFFs, a report and SQLite receipts. Rerun with the same
+  inputs and settings in the same output directory to reuse verified TIFFs.
+- Monthly composites intentionally do not overwrite existing TIFFs and do not
+  have alignment-style receipts. Use a new directory for a clean rerun.
+- Cancel from the QGIS Task Manager. New jobs stop being submitted. Jobs that
+  already started may finish or be cancelled at a raster-block boundary; the
+  resulting report records already committed alignment and monthly products.
+
+## Release checklist (no upload performed by the builder)
+
+- Confirm the owner-approved public contact email, homepage, source and tracker links.
+  The plugin and its bundled engine are licensed [GPL-2.0-or-later](terraframes_qgis/README.md#license).
+- Verify on Windows and macOS, and try a representative real dataset as well
+  as the synthetic regression cases.
+- Confirm the published source matches the packaged files. After completing
+  review, set `experimental=False` for a stable release and run
+  `python qgis_plugin/build_zip.py --release` locally.
+- Only upload after the repository owner approves publishing.
+
+From the repository root:
+`python -m unittest -v test_processing` and
+`python -m unittest discover -s qgis_plugin -p test_build_zip.py -v`.
