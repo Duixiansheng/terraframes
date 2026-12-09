@@ -1,0 +1,15 @@
+[general]
+name=TerraFrames
+description=Batch inventory, reference-grid alignment and monthly GeoTIFF compositing.
+about=Process local GeoTIFF collections on a reference pixel grid, with bounded parallel processing and alignment resume receipts. Requires NumPy, Rasterio and Pillow in the QGIS Python environment. Experimental integration; QGIS runtime compatibility is pending validation.
+version=0.1.0
+qgisMinimumVersion=3.44
+qgisMaximumVersion=3.99
+author=Duixiansheng
+email=
+repository=https://github.com/Duixiansheng/terraframes
+tracker=https://github.com/Duixiansheng/terraframes/issues
+homepage=https://github.com/Duixiansheng/terraframes
+category=Raster
+tags=raster,geotiff,alignment,time series,batch
+experimental=True

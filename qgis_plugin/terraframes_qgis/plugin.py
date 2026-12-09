@@ -1,0 +1,234 @@
+"""QGIS UI for the existing TerraFrames processing engine."""
+from pathlib import Path
+import traceback
+
+from qgis.PyQt.QtWidgets import (
+    QAction, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+    QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
+    QMessageBox, QPushButton, QSpinBox, QVBoxLayout, QWidget,
+)
+from qgis.core import QgsApplication, QgsMessageLog, QgsRasterLayer, QgsProject, QgsTask, Qgis
+
+
+class JobDialog(QDialog):
+    def __init__(self, iface):
+        super().__init__(iface.mainWindow())
+        self.setWindowTitle("TerraFrames – GeoTIFF processing")
+        self.resize(640, 300)
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+        layout.addLayout(form)
+        self.operation = QComboBox()
+        for label, value in [("Inventory / 影像盘点", "inventory"),
+                             ("Grid alignment / 格网对齐", "align"),
+                             ("Monthly composite / 月度合成", "monthly")]:
+            self.operation.addItem(label, value)
+        form.addRow("Operation / 操作", self.operation)
+        self.folder = QLineEdit()
+        self.reference = QLineEdit()
+        self.output = QLineEdit()
+        form.addRow("Input folder / 输入目录", self.path_row(self.folder, False))
+        ref_row = self.path_row(self.reference, True)
+        current = QPushButton("Use active raster")
+        current.clicked.connect(lambda: self.use_layer(iface))
+        ref_row.layout().addWidget(current)
+        form.addRow("Reference / 参考影像", ref_row)
+        form.addRow("Output folder / 输出目录", self.path_row(self.output, False))
+        self.resampling = QComboBox()
+        self.resampling.addItems(["nearest", "bilinear", "average"])
+        form.addRow("Resampling / 重采样", self.resampling)
+        self.workers = QSpinBox()
+        self.workers.setRange(1, 32)
+        self.workers.setValue(2)
+        form.addRow("Workers / 并行数", self.workers)
+        self.memory = QSpinBox()
+        self.memory.setRange(128, 16384)
+        self.memory.setValue(512)
+        form.addRow("Memory budget (MiB)", self.memory)
+        self.band = QSpinBox()
+        self.band.setRange(1, 65535)
+        form.addRow("Composite band / 合成波段", self.band)
+        self.recursive = QCheckBox("Include subfolders / 包含子目录")
+        self.recursive.setChecked(True)
+        form.addRow(self.recursive)
+        self.load = QCheckBox("Load completed rasters into QGIS / 加载成果")
+        form.addRow(self.load)
+        layout.addWidget(QLabel("Inputs are read-only. Use a separate output folder."))
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.validate)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.operation.currentIndexChanged.connect(self.sync)
+        self.sync()
+
+    def path_row(self, edit, file_mode):
+        row = QWidget()
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(edit)
+        button = QPushButton("Browse…")
+        def browse():
+            if file_mode:
+                value, _ = QFileDialog.getOpenFileName(self, "Reference GeoTIFF", edit.text(), "GeoTIFF (*.tif *.tiff)")
+            else:
+                value = QFileDialog.getExistingDirectory(self, "Select folder", edit.text())
+            if value:
+                edit.setText(value)
+        button.clicked.connect(browse)
+        layout.addWidget(button)
+        return row
+
+    def use_layer(self, iface):
+        layer = iface.activeLayer()
+        if isinstance(layer, QgsRasterLayer):
+            source = Path(layer.source())
+            if source.is_file() and source.suffix.lower() in (".tif", ".tiff"):
+                self.reference.setText(str(source))
+                if not self.folder.text():
+                    self.folder.setText(str(source.parent))
+                return
+        QMessageBox.warning(self, "TerraFrames", "Select a local GeoTIFF raster layer first.")
+
+    def sync(self):
+        op = self.operation.currentData()
+        self.resampling.setEnabled(op != "inventory")
+        self.memory.setEnabled(op != "inventory")
+        self.band.setEnabled(op == "monthly")
+        self.load.setEnabled(op != "inventory")
+
+    def validate(self):
+        try:
+            if not all(e.text().strip() for e in (self.folder, self.reference, self.output)):
+                raise ValueError("Select input, reference and output.")
+            folder, reference, output = (Path(e.text().strip()).resolve()
+                                        for e in (self.folder, self.reference, self.output))
+            if not folder.is_dir() or not reference.is_file():
+                raise ValueError("Input folder and reference file must exist.")
+            if reference.suffix.lower() not in (".tif", ".tiff"):
+                raise ValueError("Reference must be a local GeoTIFF.")
+            if output == folder or folder.is_relative_to(output):
+                raise ValueError("Output must not be the input folder or its ancestor.")
+            if reference.is_relative_to(output):
+                raise ValueError("Reference must not be inside the output folder.")
+            if output.exists() and not output.is_dir():
+                raise ValueError("Output must be a directory.")
+            self.config = dict(operation=self.operation.currentData(), folder=folder,
+                               reference=reference, output=output, workers=self.workers.value(),
+                               memory_mib=self.memory.value(), band=self.band.value(),
+                               resampling=self.resampling.currentText(),
+                               recursive=self.recursive.isChecked(),
+                               load=self.load.isChecked())
+            if self.config["operation"] == "inventory" and (output / "inventory.csv").exists():
+                raise ValueError("inventory.csv already exists. Select a new output folder.")
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "TerraFrames", str(exc))
+            return
+        self.accept()
+
+
+class ProcessingTask(QgsTask):
+    def __init__(self, config, callback):
+        super().__init__("TerraFrames: " + config["operation"], QgsTask.CanCancel)
+        self.config, self.callback = config, callback
+        self.report = None
+        self.error = ""
+
+    def run(self):
+        try:
+            from .engine.inventory import inventory
+            from .engine.batch_processing import execute_batch
+            from .engine.temporal import monthly
+            c = self.config
+            output = c["output"]
+            output.mkdir(parents=True, exist_ok=True)
+            def progress(done, total, name):
+                self.setProgress(100.0 * done / max(1, total))
+            common = dict(workers=c["workers"], recursive=c["recursive"],
+                          stopped=self.isCanceled, progress=progress)
+            if c["operation"] == "inventory":
+                self.report = inventory(c["folder"], c["reference"], output / "inventory.csv",
+                                        exclude=output, **common)
+            else:
+                common.update(memory_mib=c["memory_mib"], resampling=c["resampling"])
+                function = execute_batch if c["operation"] == "align" else monthly
+                if c["operation"] == "monthly":
+                    common["band"] = c["band"]
+                self.report = function(c["folder"], c["reference"], output, **common)
+            return not self.isCanceled() and not self.report.get("cancelled", False)
+        except Exception:
+            self.error = traceback.format_exc()
+            return False
+
+    def finished(self, success):
+        if self.callback is not None:
+            self.callback(self, success)
+
+
+class TerraFramesPlugin:
+    def __init__(self, iface):
+        self.iface = iface
+        self.action = None
+        self.task = None
+
+    def initGui(self):
+        self.action = QAction("TerraFrames", self.iface.mainWindow())
+        self.action.triggered.connect(self.open)
+        self.iface.addPluginToMenu("&TerraFrames", self.action)
+        self.iface.addToolBarIcon(self.action)
+
+    def unload(self):
+        if self.task is not None:
+            self.task.callback = None
+            self.task.cancel()
+            self.task = None
+        if self.action is not None:
+            self.iface.removePluginMenu("&TerraFrames", self.action)
+            self.iface.removeToolBarIcon(self.action)
+            self.action.deleteLater()
+            self.action = None
+
+    def open(self):
+        if self.task is not None:
+            QMessageBox.information(self.iface.mainWindow(), "TerraFrames", "A task is running. Use QGIS Task Manager to cancel.")
+            return
+        try:
+            import numpy
+            import rasterio
+            import PIL
+        except Exception as exc:
+            QMessageBox.warning(self.iface.mainWindow(), "TerraFrames",
+                "NumPy, Rasterio and Pillow must be available in QGIS Python. "
+                "Do not replace the QGIS GDAL/NumPy environment.\n" + str(exc))
+            return
+        dialog = JobDialog(self.iface)
+        if dialog.exec_() != QDialog.Accepted:
+            return
+        self.task = ProcessingTask(dialog.config, self.done)
+        QgsApplication.taskManager().addTask(self.task)
+
+    def done(self, task, success):
+        self.task = None
+        bar = self.iface.messageBar()
+        if task.error:
+            QgsMessageLog.logMessage(task.error, "TerraFrames", Qgis.Critical)
+        if not success:
+            bar.pushMessage("TerraFrames", "Task cancelled or failed. See Log Messages and output reports.", level=Qgis.Warning)
+            return
+        report = task.report or {}
+        jobs = report.get("jobs", [])
+        failed = sum(row.get("state") == "failed" for row in jobs)
+        omitted = len(report.get("omitted", []))
+        loaded = 0
+        if task.config["load"] and task.config["operation"] != "inventory":
+            for row in jobs:
+                if row.get("state") in ("completed", "reused") and row.get("output"):
+                    path = Path(row["output"])
+                    existing = any(layer.source() == str(path) for layer in QgsProject.instance().mapLayers().values())
+                    if existing:
+                        continue
+                    layer = QgsRasterLayer(str(path), path.stem)
+                    if layer.isValid():
+                        QgsProject.instance().addMapLayer(layer)
+                        loaded += 1
+        bar.pushMessage("TerraFrames", f"Finished: {report.get('files', 0)} inputs, {failed} failed, {omitted} omitted, {loaded} loaded. Reports: {task.config['output']}",
+                        level=Qgis.Warning if failed or omitted else Qgis.Success, duration=12)
