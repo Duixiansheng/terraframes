@@ -22,21 +22,29 @@ def bounded_map(function, items, workers, stopped=lambda: False):
     with ThreadPoolExecutor(max_workers=workers) as pool:
         pending = {}
         exhausted = False
+        cancelling = False
         while pending or not exhausted:
-            if stopped():
-                for future in pending:
-                    future.cancel()
-                return
-            while len(pending) < workers * 2 and not exhausted:
+            while not exhausted and len(pending) < workers * 2 and not stopped():
                 try:
                     item = next(iterator)
                 except StopIteration:
                     exhausted = True
                     break
+                # The producer can report progress while preparing an item.
+                if stopped():
+                    break
                 pending[pool.submit(function, item)] = item
+            if not cancelling and stopped():
+                cancelling = exhausted = True
+                # Stop queued work, but drain started jobs: some have already
+                # committed output and still need a report row/resume receipt.
+                for future in tuple(pending):
+                    if future.cancel():
+                        pending.pop(future)
             if not pending:
                 break
-            done, _ = wait(pending, return_when=FIRST_COMPLETED)
+            done, _ = wait(pending, timeout=None if cancelling else 0.05,
+                           return_when=FIRST_COMPLETED)
             for future in done:
                 item = pending.pop(future)
                 yield item, future

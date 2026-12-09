@@ -2,7 +2,9 @@
 import csv
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import rasterio
@@ -11,7 +13,7 @@ from rasterio.transform import Affine, from_origin
 from batch_processing import execute_batch
 from grid_processing import Grid, align
 from inventory import inventory
-from temporal import monthly
+from temporal import composite_group, monthly
 
 
 class ProcessingTests(unittest.TestCase):
@@ -78,6 +80,58 @@ class ProcessingTests(unittest.TestCase):
         Path(again["jobs"][0]["output"]).unlink()
         retried = execute_batch(self.folder, reference, dest)
         self.assertEqual([row["state"] for row in retried["jobs"]], ["completed","reused"])
+
+    def test_cancel_reports_already_published_alignment_and_keeps_receipts(self):
+        values = np.full((1, 12, 12), 10)
+        reference = self.scene("20240101.tif", values)
+        second = self.scene("20240102.tif", values, .5)
+        committed, stopped = Event(), Event()
+
+        def align_at_cancel(source, *args, **kwargs):
+            if source == second:
+                result = align(source, *args, **kwargs)
+                committed.set()
+                self.assertTrue(stopped.wait(5), "First result never reached progress")
+                return result
+            self.assertTrue(committed.wait(5), "Second output was not committed")
+            return align(source, *args, **kwargs)
+
+        output = self.root / "cancel-align"
+        with patch("batch_processing.align", side_effect=align_at_cancel):
+            report = execute_batch(
+                self.folder, reference, output, workers=2, stopped=stopped.is_set,
+                progress=lambda *_: stopped.set())
+        self.assertTrue(report["cancelled"])
+        self.assertEqual([r["state"] for r in report["jobs"]], ["completed"] * 2)
+        paths = {r["output"] for r in report["jobs"]}
+        self.assertEqual(paths, {str(p) for p in output.glob("aligned/*.tif")})
+        retry = execute_batch(self.folder, reference, output, workers=2)
+        self.assertEqual([r["state"] for r in retry["jobs"]], ["reused"] * 2)
+
+    def test_cancel_reports_already_published_monthly_output(self):
+        values = np.full((1, 12, 12), 10)
+        reference = self.scene("20240101.tif", values)
+        self.scene("20240201.tif", values, .5)
+        committed, stopped = Event(), Event()
+
+        def composite_at_cancel(paths, output, *args, **kwargs):
+            if output.name.startswith("2024-02"):
+                composite_group(paths, output, *args, **kwargs)
+                committed.set()
+                self.assertTrue(stopped.wait(5), "First result never reached progress")
+                return
+            self.assertTrue(committed.wait(5), "Second output was not committed")
+            composite_group(paths, output, *args, **kwargs)
+
+        output = self.root / "cancel-monthly"
+        with patch("temporal.composite_group", side_effect=composite_at_cancel):
+            report = monthly(
+                self.folder, reference, output, workers=2, stopped=stopped.is_set,
+                progress=lambda *_: stopped.set())
+        self.assertTrue(report["cancelled"])
+        self.assertEqual([r["state"] for r in report["jobs"]], ["completed"] * 2)
+        self.assertEqual({r["output"] for r in report["jobs"]},
+                         {str(p) for p in output.glob("*.tif")})
 
     def test_monthly_mean_and_observation_count_with_scaled_values(self):
         reference = None
