@@ -33,8 +33,8 @@ macOS dependency setup have not yet been verified.
 
 ## Release checklist (no upload performed by the builder)
 
-- Configure an owner-approved public contact email and GPL-compatible
-  `terraframes_qgis/LICENSE`; confirm the public homepage, source and tracker links.
+- Confirm the owner-approved public contact email, homepage, source and tracker links.
+  The plugin and its bundled engine are licensed [GPL-2.0-or-later](terraframes_qgis/README.md#license).
 - Verify on Windows and macOS, and try a representative real dataset as well
   as the synthetic regression cases.
 - Confirm the published source matches the packaged files. After completing

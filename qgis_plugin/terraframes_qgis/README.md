@@ -13,3 +13,18 @@ for tested versions and known limits.
 Alignment can reuse verified results from a previous run in the same folder.
 Monthly processing does not overwrite existing composites. Cancel from QGIS Task
 Manager; running workers may take until a block boundary to stop.
+
+
+## License
+
+SPDX-License-Identifier: GPL-2.0-or-later
+
+This QGIS plugin, including the TerraFrames engine copies bundled in its
+`engine/` directory, is free software: you can redistribute it and/or modify it
+under the terms of the GNU General Public License as published by the Free
+Software Foundation, either version 2 of the License, or (at your option) any
+later version. See [LICENSE](LICENSE) for the complete version 2 text and
+warranty disclaimer.
+
+This notice covers the QGIS plugin distribution only. It does not change the
+licensing status of other files, assets or standalone releases in this repository.
