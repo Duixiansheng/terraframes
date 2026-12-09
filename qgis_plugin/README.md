@@ -45,3 +45,20 @@ macOS dependency setup have not yet been verified.
 From the repository root:
 `python -m unittest -v test_processing` and
 `python -m unittest discover -s qgis_plugin -p test_build_zip.py -v`.
+
+## Time-series coverage audit (0.2.0 development)
+
+Choose **Coverage audit / 时序覆盖诊断**. Supply the directory of TerraFrames
+monthly composite GeoTIFFs (not the original scenes), the original source band,
+and minimum valid observations per pixel per month. No reference is needed;
+all inputs must already have the same grid. Months without a composite between
+the first and last available month count as unsupported, but the tool cannot
+infer missing months outside that range. Duplicates and mismatched grids stop
+rather than silently selecting or resampling a file.
+
+The output folder contains `coverage-audit/coverage.tif` with bands for months
+with any valid observation, months meeting the threshold, and longest
+consecutive unsupported streak. Zero is meaningful. `monthly-coverage.csv`
+distinguishes a missing monthly file from an existing file with incomplete
+coverage. Percentages use the entire output grid, not an AOI mask. Counts
+measure support in the input observations, not independence or cloud quality.
