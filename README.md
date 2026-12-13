@@ -1,10 +1,34 @@
-# 巨量遥感影像批量处理系统
+# TerraFrames
 
-**TerraFrames · 多时相 GeoTIFF 影像处理**
+**把不同日期、坐标系和分辨率的 GeoTIFF 批量对齐到同一张参考图，再按月生成均值与有效观测次数。**
 
-以一张参考影像定义格网，批量检查输入、对齐像元和生成月度合成。工作台显示任务进度、完成项、失败项、复用项和实测耗时。
+[**下载 Windows x64 便携版（内含 7 张样例）**](https://github.com/Duixiansheng/terraframes/releases/download/v5.0.0/terraframes-v5.0.0-windows-x64.zip) · [快速开始](#quick-start) · [版本记录](https://github.com/Duixiansheng/terraframes/releases) · [QGIS 插件预览](https://github.com/Duixiansheng/terraframes/tree/qgis-plugin-preview/qgis_plugin)
 
-[**下载 v5.0.0 · Windows 64 位便携 ZIP**](https://github.com/Duixiansheng/terraframes/releases/download/v5.0.0/terraframes-v5.0.0-windows-x64.zip) · [历史版本](https://github.com/Duixiansheng/terraframes/tags)
+![TerraFrames 实跑样例：裁切输入、统一格网后的结果和五月有效观测次数图](docs/images/demo-workflow.png)
+
+上图来自发布包内的合成样例：左边是裁切过的原图，中间是对齐到参考格网的结果，右边是月度有效观测次数。无覆盖的区域没有被当成有效数据。
+
+<a id="quick-start"></a>
+
+## 快速开始
+
+1. **解压并打开** `TerraFrames.exe`，进入「批处理工作台」。使用包内的 `demo` 文件夹，参考图选 `20240101_reference.tif`，输出选一个新的文件夹。
+2. **先盘点，再对齐。** 选「快速盘点」生成 CSV，再选「批量对齐」。对齐后的 7 张 GeoTIFF 在输出目录的 `aligned/` 下。用同一目录、同一参数再跑一次，工作台会显示复用项。
+3. **生成月度合成。** 选择「月度合成」，输入仍然选原始 `demo`，为合成另选输出目录，波段填 `1`。每月一张双波段 GeoTIFF；波段 1 是有效像元均值，波段 2 是有效观测次数。
+
+**想用命令行？** 在源码目录执行下面的命令。只用内置合成影像，不需要下载遥感数据：
+
+```sh
+python -m pip install -r requirements.txt
+python make_demo.py demo
+python inventory.py demo demo/20240101_reference.tif inventory.csv
+python batch_processing.py demo demo/20240101_reference.tif aligned-output --workers 4 --memory-mib 512
+python temporal.py demo demo/20240101_reference.tif monthly-output --band 1
+```
+
+用发布包里的 7 张样例实测：盘点 7 张、对齐 7 张、重跑复用 7 张、合成 7 个月份。对齐与月度产物的坐标系、范围和像元格网与参考图一致。
+
+> 上面的下载是 Windows 桌面版，不是 QGIS 插件。QGIS 版仍是预览，官方插件库暂未提供公开版本。
 
 ## 主要功能
 
@@ -36,28 +60,14 @@
 
 两种并行配置的输出逐块、逐像元一致。这个样本中，4 工人约快 3.54 倍。完整数据见 [基准结果](benchmark-reference.json)。
 
-## 快速开始
+## 更多命令
 
-1. 解压便携包，打开 `TerraFrames.exe`，点击「批处理工作台」。
-2. 影像目录选压缩包内的 `demo`。参考图选其中的 `20240101_reference.tif`，另选一个输出目录。
-3. 先运行「快速盘点」看各图层的问题，再选「批量对齐」。对齐产物位于输出目录的 `aligned` 子目录。
-4. 保持参数和输出目录不变，再运行一次以查看复用结果。体验月度合成时，可为合成结果选一个单独的输出目录。
-
-源影像以只读方式打开。工作内存是调度预算，系统实际峰值还受源文件块结构、驱动和预览影响。并行收益取决于压缩、重采样、磁盘和输入大小。
-
-## 命令行
-
-使用带 Tk 的 Python 3.13。
+打开桌面界面需要带 Tk 的 Python。可对单张图执行对齐，或在独立目录重跑性能测试：
 
 ```sh
-python -m pip install -r requirements.txt
-python make_demo.py demo
 python desktop.py demo
-python inventory.py demo demo/20240101_reference.tif inventory.csv
 python grid_processing.py demo/20240201_half_pixel_grid.tif demo/20240101_reference.tif aligned-scene.tif
-python batch_processing.py demo demo/20240101_reference.tif aligned-output --workers 4 --memory-mib 512
-python temporal.py demo demo/20240101_reference.tif monthly-output --band 1
 python benchmark.py demo demo/20240101_reference.tif bench-scratch --workers 4 --rounds 2
 ```
 
-基准命令在独立临时目录运行两种并行配置，逐块比较全部产物的像元，记录串行、并行和续跑的耗时。
+源影像以只读方式打开。工作内存是调度预算，实际峰值还受源文件块结构、驱动和预览影响。并行收益取决于压缩、重采样、磁盘和输入大小。
