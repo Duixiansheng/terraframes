@@ -1,5 +1,9 @@
 # 巨量遥感影像批量处理系统
 
+[![Tests](https://github.com/Duixiansheng/terraframes/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Duixiansheng/terraframes/actions/workflows/ci.yml)
+[![Windows v5.0.0](https://img.shields.io/badge/Windows-v5.0.0-356181?style=flat-square)](https://github.com/Duixiansheng/terraframes/releases/tag/v5.0.0)
+[![MIT](https://img.shields.io/badge/License-MIT-28665C?style=flat-square)](LICENSE)
+
 **TerraFrames · 多时相 GeoTIFF 影像处理**
 
 以一张参考影像定义格网，批量检查输入、对齐像元和生成月度合成。工作台显示任务进度、完成项、失败项、复用项和实测耗时。
@@ -44,6 +48,23 @@
 4. 保持参数和输出目录不变，再运行一次以查看复用结果。体验月度合成时，可为合成结果选一个单独的输出目录。
 
 源影像以只读方式打开。工作内存是调度预算，系统实际峰值还受源文件块结构、驱动和预览影响。并行收益取决于压缩、重采样、磁盘和输入大小。
+
+## 测试与复现
+
+主分支推送和拉取请求会触发 [Windows 自动测试](https://github.com/Duixiansheng/terraframes/actions/workflows/ci.yml)。在仓库根目录使用 Python 3.13 和独立虚拟环境复现：
+
+```powershell
+python -m pip install -r requirements.txt
+python -m unittest -v test_processing
+```
+
+[回归测试](test_processing.py)使用临时合成影像，检查掩膜与 NoData、裁剪、缺失输出重算、重采样策略变更、串并行像元一致性及月度合成。测试不设机器相关的速度阈值。
+
+[v5.0.0 发布构建记录](https://github.com/Duixiansheng/terraframes/actions/runs/45525946138) · 自动测试覆盖处理逻辑，不包含图形界面人工验收。
+
+## 许可证
+
+本仓库原创代码采用 [MIT 许可证](LICENSE)。第三方依赖遵循各自许可，Windows 便携包内的第三方声明见 `ThirdPartyNotices`。
 
 ## 命令行
 

@@ -79,6 +79,28 @@ class ProcessingTests(unittest.TestCase):
         retried = execute_batch(self.folder, reference, dest)
         self.assertEqual([row["state"] for row in retried["jobs"]], ["completed","reused"])
 
+    def test_parallel_and_serial_alignment_agree_and_policy_invalidates_cache(self):
+        values = np.arange(144).reshape(1, 12, 12)
+        reference = self.scene("20240101.tif", values)
+        self.scene("20240102.tif", values, shift=0.5)
+        dest = self.root / "parallel"
+
+        def run(folder, workers, method):
+            report = execute_batch(self.folder, reference, folder, workers=workers,
+                                   resampling=method)
+            self.assertEqual(report["workers_used"], workers)
+            self.assertEqual([j["state"] for j in report["jobs"]], ["completed"] * 2)
+            return {j["source"]: j["output"] for j in report["jobs"]}
+
+        serial = run(self.root / "serial", 1, "bilinear")
+        parallel = run(dest, 2, "bilinear")
+        self.assertEqual(set(serial), set(parallel))
+        for src in serial:
+            with rasterio.open(serial[src]) as a, rasterio.open(parallel[src]) as b:
+                self.assertEqual(a.transform, b.transform)
+                np.testing.assert_array_equal(a.read(), b.read())
+        run(dest, 2, "nearest")
+
     def test_monthly_mean_and_observation_count_with_scaled_values(self):
         reference = None
         for n in range(1, 19):
